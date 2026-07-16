@@ -1,0 +1,58 @@
+#!/bin/bash
+
+if [ "$EUID" -ne 0 ]; then
+  echo "Please run as root (sudo)"
+  exit 1
+fi
+
+if [ "$#" -lt 1 ]; then
+  echo "Usage: $0 <hostname> [memory_limit_in_mb]"
+  exit 1
+fi
+
+HOSTNAME=$1
+MEM_LIMIT=$2
+ROOTFS="/opt/ubuntu_rootfs"
+CONTAINER_ROOT="/tmp/container_root_$(date +%s)"
+
+mkdir -p "$CONTAINER_ROOT"
+rsync -a --exclude='/proc' --exclude='/sys' --exclude='/dev' "$ROOTFS/" "$CONTAINER_ROOT/"
+
+mkdir -p "$CONTAINER_ROOT/proc"
+mkdir -p "$CONTAINER_ROOT/sys"
+mkdir -p "$CONTAINER_ROOT/dev"
+
+if [ -n "$MEM_LIMIT" ]; then
+  CGROUP_NAME="container_$(date +%s)"
+  CGROUP_DIR="/sys/fs/cgroup/memory/$CGROUP_NAME"
+  
+  if [ -d "/sys/fs/cgroup/unified" ] || [ ! -d "/sys/fs/cgroup/memory" ]; then
+    CGROUP_DIR="/sys/fs/cgroup/$CGROUP_NAME"
+    mkdir -p "$CGROUP_DIR"
+    echo "+memory" > /sys/fs/cgroup/cgroup.subtree_control
+    echo $((MEM_LIMIT * 1024 * 1024)) > "$CGROUP_DIR/memory.max"
+    echo "$$" > "$CGROUP_DIR/cgroup.procs"
+  else
+    mkdir -p "$CGROUP_DIR"
+    echo $((MEM_LIMIT * 1024 * 1024)) > "$CGROUP_DIR/memory.limit_in_bytes"
+    echo "$$" > "$CGROUP_DIR/tasks"
+  fi
+fi
+
+unshare --uts --pid --net --mount --fork chroot "$CONTAINER_ROOT" /bin/bash -c "
+  hostname $HOSTNAME
+  mount -t proc proc /proc
+  mount -t sysfs sys /sys
+  mount -t devtmpfs dev /dev
+  exec /bin/bash
+"
+
+rm -rf "$CONTAINER_ROOT"
+
+if [ -n "$MEM_LIMIT" ]; then
+  if [ -d "/sys/fs/cgroup/memory/$CGROUP_NAME" ]; then
+    rmdir "/sys/fs/cgroup/memory/$CGROUP_NAME"
+  elif [ -d "/sys/fs/cgroup/$CGROUP_NAME" ]; then
+    rmdir "/sys/fs/cgroup/$CGROUP_NAME"
+  fi
+fi
